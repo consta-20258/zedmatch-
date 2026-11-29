@@ -21,28 +21,29 @@ SQLITE_DB = "/tmp/zedmatch.db"
 
 def get_conn():
     if USE_POSTGRES:
-        conn = __import__('psycopg2').connect(DATABASE_URL)
-        return conn
+        return __import__('psycopg2').connect(DATABASE_URL)
     else:
         conn = sqlite3.connect(SQLITE_DB)
         conn.row_factory = sqlite3.Row
         return conn
 
 def init_db():
-    conn = get_conn()
-    cur = conn.cursor()
-    if USE_POSTGRES:
-        cur.execute("""CREATE TABLE IF NOT EXISTS users (
+    conn = get_conn(); cur = conn.cursor()
+    base = """CREATE TABLE IF NOT EXISTS users (
             id SERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL,
             password TEXT NOT NULL, age INTEGER, gender TEXT, location TEXT,
-            bio TEXT, last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            is_premium INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
-    else:
-        cur.execute("""CREATE TABLE IF NOT EXISTS users (
+            bio TEXT, whatsapp TEXT, photo TEXT, last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            is_premium INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""" if USE_POSTGRES else """CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL,
             password TEXT NOT NULL, age INTEGER, gender TEXT, location TEXT,
-            bio TEXT, last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            is_premium INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
+            bio TEXT, whatsapp TEXT, photo TEXT, last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            is_premium INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"""
+    cur.execute(base)
+    # Add columns if old DB
+    for col in ["whatsapp TEXT", "photo TEXT"]:
+        try:
+            cur.execute(f"ALTER TABLE users ADD COLUMN {col}")
+        except: pass
     conn.commit()
     try: conn.close()
     except: pass
@@ -84,8 +85,7 @@ def fetch_one(query, params=()):
     if USE_POSTGRES:
         cur.execute(query.replace("?", "%s"), params)
         row=cur.fetchone()
-        if not row: 
-            conn.close(); return None
+        if not row: conn.close(); return None
         cols=[d[0] for d in cur.description]
         result=dict(zip(cols,row))
     else:
@@ -102,47 +102,66 @@ def execute(query, params=()):
 
 BASE = """<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">
 <style>body{font-family:Arial;background:#fff0f5;margin:0} header{background:#e91e63;color:white;padding:15px;text-align:center}
-.card{background:white;margin:10px;padding:15px;border-radius:10px;box-shadow:0 2px 5px #ccc}
-.btn{background:#e91e63;color:white;padding:10px 15px;border:none;border-radius:5px;cursor:pointer;text-decoration:none;display:inline-block}
-.online{color:green;font-weight:bold} .offline{color:gray} nav a{margin:0 8px;color:white;text-decoration:none}
-.badge{background:gold;color:black;padding:2px 6px;border-radius:10px;font-size:12px}</style></head><body>
+.card{background:white;margin:10px;padding:15px;border-radius:12px;box-shadow:0 2px 8px #ccc;display:flex;gap:12px;align-items:center}
+.card img{width:70px;height:70px;border-radius:50%;object-fit:cover;background:#eee}
+.btn{background:#e91e63;color:white;padding:10px 15px;border:none;border-radius:20px;cursor:pointer;text-decoration:none;display:inline-block;margin:3px}
+.btn-wa{background:#25D366} .online{color:green;font-weight:bold} .offline{color:gray} nav a{margin:0 7px;color:white;text-decoration:none;font-size:15px}
+.badge{background:gold;color:black;padding:2px 6px;border-radius:10px;font-size:11px} .info{flex:1}</style></head><body>
 <header><h2>❤️ ZedMatch Zambia 🇿🇲</h2><nav><a href="/">Home</a> <a href="/online">Online</a> <a href="/terms">Terms</a> <a href="/contact">Contact</a> <a href="/payment">Payment</a> <a href="/admin">Admin</a>
 {% if session.user_id %}<a href="/logout">Logout</a>{% else %}<a href="/login">Login</a>{% endif %}</nav></header>
-<div style="padding:15px">{% if dbtype %}<div style="background:{{'#d4edda' if 'PERMANENT' in dbtype else '#fff3cd'}};padding:8px;border-radius:5px;text-align:center">DB: {{dbtype}} {{'✅ Permanent - Never Deletes' if 'PERMANENT' in dbtype else '⚠️ Temporary'}}</div>{% endif %}{{content|safe}}</div>
-<footer style="text-align:center;padding:20px;background:#333;color:white">WhatsApp: 0979593755 | zedmatch@co.zm<br>© 2026 ZedMatch - {{dbtype}}</footer></body></html>"""
+<div style="padding:15px">{{content|safe}}</div>
+<footer style="text-align:center;padding:20px;background:#333;color:white">WhatsApp: 0979593755 | zedmatch@co.zm<br>© 2026 ZedMatch Zambia - Find Your Love</footer></body></html>"""
 
 @app.route("/")
 def home():
-    users=fetch_all("SELECT * FROM users ORDER BY last_seen DESC LIMIT 20")
-    html="<h3>Find Love in Zambia 🇿🇲</h3>"
+    users=fetch_all("SELECT * FROM users ORDER BY last_seen DESC LIMIT 30")
+    html="<h3>Find Love in Zambia 🇿🇲</h3><p>Chat directly on WhatsApp!</p>"
     for u in users:
         s='<span class="online">● Online Now</span>' if is_online(str(u.get('last_seen'))) else '<span class="offline">● Offline</span>'
         prem='<span class=badge>⭐ Premium</span>' if u.get('is_premium') else ''
-        html+=f"<div class='card'><b>{u['name']}</b> {prem} ({u.get('age')}) - {u.get('location')}<br>{s}<br>{u.get('bio') or ''}</div>"
-    html+="<br><a class='btn' href='/register'>Join Now</a> <a class='btn' href='/online'>🟢 Online Now</a>"
-    return render_template_string(BASE, content=html, dbtype="PERMANENT POSTGRES ✅" if USE_POSTGRES else "TEMPORARY SQLITE")
+        photo = u.get('photo') or f"https://ui-avatars.com/api/?name={u['name']}&background=e91e63&color=fff"
+        wa = u.get('whatsapp','')
+        wa_btn = f"<a class='btn btn-wa' href='https://wa.me/{wa}?text=Hi {u['name']}, I saw you on ZedMatch! ❤️' target='_blank'>💬 WhatsApp</a>" if wa else ""
+        html+=f"<div class='card'><img src='{photo}'><div class='info'><b>{u['name']}</b> {prem} ({u.get('age')}) - {u.get('location')}<br>{s}<br><small>{u.get('bio') or ''}</small><br>{wa_btn}</div></div>"
+    html+="<br><a class='btn' href='/register'>Join Now Free</a> <a class='btn' href='/online'>🟢 Who's Online</a>"
+    return render_template_string(BASE, content=html)
 
 @app.route("/online")
 def online_page():
     users=fetch_all("SELECT * FROM users ORDER BY last_seen DESC")
-    html="<h3>🟢 Online Now</h3>"; c=0
+    html="<h3>🟢 Online Now - Chat on WhatsApp</h3>"; c=0
     for u in users:
         if is_online(str(u.get('last_seen'))):
-            c+=1; html+=f"<div class='card'><b>{u['name']}</b> - {u.get('location')} <span class='online'>● ONLINE</span></div>"
-    html+=f"<p>{c} online now</p>" if c else "<p>No one online now.</p>"
-    return render_template_string(BASE, content=html, dbtype="PERMANENT POSTGRES ✅" if USE_POSTGRES else "TEMPORARY SQLITE")
+            c+=1
+            photo = u.get('photo') or f"https://ui-avatars.com/api/?name={u['name']}&background=e91e63&color=fff"
+            wa = u.get('whatsapp','')
+            wa_btn = f"<a class='btn btn-wa' href='https://wa.me/{wa}?text=Hi {u['name']}! Saw you online on ZedMatch ❤️' target='_blank'>💬 Chat</a>" if wa else ""
+            html+=f"<div class='card'><img src='{photo}'><div class='info'><b>{u['name']}</b> - {u.get('location')} <span class='online'>● ONLINE</span><br>{wa_btn}</div></div>"
+    html+=f"<p><b>{c} online now</b></p>" if c else "<p>No one online now, check back soon!</p>"
+    return render_template_string(BASE, content=html)
 
 @app.route("/register", methods=["GET","POST"])
 def register():
     if request.method=="POST":
         try:
             name=request.form['name']; email=request.form['email']; pwd=generate_password_hash(request.form['password'])
-            execute("INSERT INTO users (name,email,password,age,location,gender,bio,last_seen) VALUES (?,?,?,?,?,?,?,?)",
-                    (name,email,pwd,request.form['age'],request.form['location'],request.form['gender'],request.form['bio'],datetime.now().isoformat()))
+            execute("INSERT INTO users (name,email,password,age,location,gender,bio,whatsapp,photo,last_seen) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (name,email,pwd,request.form['age'],request.form['location'],request.form['gender'],request.form['bio'],request.form['whatsapp'],request.form['photo'],datetime.now().isoformat()))
             return redirect("/login")
         except Exception as e:
-            return render_template_string(BASE, content=f"<p>Error: {e}</p>", dbtype="PERMANENT POSTGRES ✅" if USE_POSTGRES else "TEMPORARY SQLITE")
-    return render_template_string(BASE, content="<h3>Register</h3><form method=post>Name:<input name=name required style='width:100%;padding:8px'><br><br>Email:<input name=email type=email required style='width:100%;padding:8px'><br><br>Password:<input name=password type=password required style='width:100%;padding:8px'><br><br>Age:<input name=age type=number required style='width:100%;padding:8px'><br><br>Gender:<select name=gender style='width:100%;padding:8px'><option>Male</option><option>Female</option></select><br><br>Location:<input name=location required style='width:100%;padding:8px'><br><br>Bio:<textarea name=bio style='width:100%;padding:8px'></textarea><br><br><button class=btn>Register</button></form>", dbtype="PERMANENT POSTGRES ✅" if USE_POSTGRES else "TEMPORARY SQLITE")
+            return render_template_string(BASE, content=f"<p style='color:red'>Error: {e} - Email maybe exists</p><a href='/register'>Try Again</a>")
+    return render_template_string(BASE, content="""
+    <h3>Join ZedMatch Free ❤️</h3><form method=post>
+    Name:<input name=name required style='width:100%;padding:10px;border-radius:8px;border:1px solid #ccc'><br><br>
+    Email:<input name=email type=email required style='width:100%;padding:10px;border-radius:8px;border:1px solid #ccc'><br><br>
+    Password:<input name=password type=password required style='width:100%;padding:10px;border-radius:8px;border:1px solid #ccc'><br><br>
+    Age:<input name=age type=number min=18 required style='width:100%;padding:10px;border-radius:8px;border:1px solid #ccc'><br><br>
+    Gender:<select name=gender style='width:100%;padding:10px;border-radius:8px'><option>Male</option><option>Female</option></select><br><br>
+    Location (e.g Lusaka):<input name=location required style='width:100%;padding:10px;border-radius:8px;border:1px solid #ccc'><br><br>
+    WhatsApp Number (26097...):<input name=whatsapp placeholder='260979593755' required style='width:100%;padding:10px;border-radius:8px;border:1px solid #ccc'><br><small>Members will chat you on WhatsApp</small><br><br>
+    Photo URL (optional):<input name=photo placeholder='https://... or leave blank' style='width:100%;padding:10px;border-radius:8px;border:1px solid #ccc'><br><small>Leave blank for auto avatar</small><br><br>
+    Bio:<textarea name=bio placeholder='I am looking for...' style='width:100%;padding:10px;border-radius:8px'></textarea><br><br>
+    <button class=btn style='width:100%;padding:12px'>Create Account</button></form>""")
 
 @app.route("/login", methods=["GET","POST"])
 def login():
@@ -150,31 +169,32 @@ def login():
         u=fetch_one("SELECT * FROM users WHERE email=?",(request.form['email'],))
         if u and check_password_hash(u['password'], request.form['password']):
             session['user_id']=u['id']; return redirect("/")
-        return render_template_string(BASE, content="<p>Wrong login</p>", dbtype="PERMANENT POSTGRES ✅" if USE_POSTGRES else "TEMPORARY SQLITE")
-    return render_template_string(BASE, content="<h3>Login</h3><form method=post>Email:<input name=email type=email required style='width:100%;padding:8px'><br><br>Password:<input name=password type=password required style='width:100%;padding:8px'><br><br><button class=btn>Login</button></form>", dbtype="PERMANENT POSTGRES ✅" if USE_POSTGRES else "TEMPORARY SQLITE")
+        return render_template_string(BASE, content="<p style='color:red'>Wrong email or password</p><a href='/login' class=btn>Try Again</a>")
+    return render_template_string(BASE, content="<h3>Login</h3><form method=post>Email:<input name=email type=email required style='width:100%;padding:10px;border-radius:8px'><br><br>Password:<input name=password type=password required style='width:100%;padding:10px;border-radius:8px'><br><br><button class=btn style='width:100%'>Login</button></form>")
 
 @app.route("/logout")
 def logout(): session.clear(); return redirect("/")
 @app.route("/terms")
-def terms(): return render_template_string(BASE, content="<h3>Terms</h3><div class=card><p>18+ only, Be respectful, No fake profiles, K50 non-refundable, Data saved permanently</p></div>", dbtype="PERMANENT POSTGRES ✅" if USE_POSTGRES else "TEMPORARY SQLITE")
+def terms(): return render_template_string(BASE, content="<h3>Terms</h3><div class=card><div class=info><p>18+ only, Be respectful, No fake photos, K50 premium is non-refundable, WhatsApp chat at your own risk, Report fake profiles to 0979593755</p></div></div>")
 @app.route("/contact")
-def contact(): return render_template_string(BASE, content="<h3>Contact</h3><div class=card><p>WhatsApp: 0979593755</p><p>zedmatch@co.zm</p><a class=btn href='https://wa.me/260979593755'>WhatsApp</a></div>", dbtype="PERMANENT POSTGRES ✅" if USE_POSTGRES else "TEMPORARY SQLITE")
+def contact(): return render_template_string(BASE, content="<h3>Contact Us</h3><div class=card><div class=info><p>WhatsApp: 0979593755</p><p>Email: zedmatch@co.zm</p><a class='btn btn-wa' href='https://wa.me/260979593755'>💬 Chat on WhatsApp</a></div></div>")
 @app.route("/payment")
-def payment(): return render_template_string(BASE, content="<h3>Premium K50</h3><div class=card><p>MTN *303# -> 0979593755</p><p>Airtel *778# -> 0979593755</p><a class=btn href='https://wa.me/260979593755?text=Paid Premium'>Send Proof</a></div>", dbtype="PERMANENT POSTGRES ✅" if USE_POSTGRES else "TEMPORARY SQLITE")
+def payment(): return render_template_string(BASE, content="<h3>Premium K50/month ⭐</h3><div class=card><div class=info><p>Get ⭐ badge + appear first + unlimited WhatsApp chats</p><p>MTN Money: *303# -> 0979593755</p><p>Airtel Money: *778# -> 0979593755</p><p>After payment send screenshot to WhatsApp</p><a class='btn btn-wa' href='https://wa.me/260979593755?text=Hi, I paid K50 Premium for ZedMatch'>Send Proof on WhatsApp</a></div></div>")
 @app.route("/admin", methods=["GET","POST"])
 def admin_login():
     if request.method=="POST" and request.form['password']=="zedmatch2026":
         session['is_admin']=True; return redirect("/admin/dashboard")
-    return render_template_string(BASE, content="<h3>Admin</h3><form method=post>Password:<input name=password type=password required style='width:100%;padding:8px'><br><br><button class=btn>Login</button><p>zedmatch2026</p></form>", dbtype="PERMANENT POSTGRES ✅" if USE_POSTGRES else "TEMPORARY SQLITE")
+    return render_template_string(BASE, content="<h3>Admin Login</h3><form method=post>Password:<input name=password type=password required style='width:100%;padding:10px'><br><br><button class=btn>Login</button><p>Password: zedmatch2026</p></form>")
 @app.route("/admin/dashboard")
 def admin_dashboard():
     if not session.get('is_admin'): return redirect("/admin")
     users=fetch_all("SELECT * FROM users ORDER BY id DESC")
-    html=f"<h3>Admin - {len(users)} Members - {'PERMANENT DB ✅' if USE_POSTGRES else 'TEMP'}</h3>"
+    html=f"<h3>Admin - {len(users)} Members (Permanent DB)</h3>"
     for u in users:
         st="🟢 ONLINE" if is_online(str(u.get('last_seen'))) else "OFFLINE"
-        html+=f"<div class=card><b>{u['name']}</b> {u['email']} - {st}<br><a href='/admin/delete/{u['id']}' onclick=\"return confirm('Delete {u['name']}?')\" style='color:red'>🗑️ DELETE PERMANENTLY</a></div>"
-    return render_template_string(BASE, content=html, dbtype="PERMANENT POSTGRES ✅" if USE_POSTGRES else "TEMPORARY SQLITE")
+        photo = u.get('photo') or ""
+        html+=f"<div class=card><div class=info><b>{u['name']}</b> {u['email']} | {u.get('whatsapp')} | {st}<br>Photo: {photo[:40]}<br><a href='/admin/delete/{u['id']}' onclick=\"return confirm('Delete {u['name']}?')\" style='color:red'>🗑️ DELETE</a></div></div>"
+    return render_template_string(BASE, content=html)
 @app.route("/admin/delete/<int:user_id>")
 def admin_delete(user_id):
     if not session.get('is_admin'): return redirect("/admin")

@@ -4,10 +4,13 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from functools import wraps
 
 app = Flask(__name__)
-app.secret_key = "zedmatch-v8-final-admin"
-UPLOAD = "uploads"
+app.secret_key = os.environ.get("SECRET_KEY", "zedmatch-v8-final-admin")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = os.environ.get("DATA_DIR", BASE_DIR)
+UPLOAD = os.path.join(DATA_DIR, "uploads")
 os.makedirs(UPLOAD, exist_ok=True)
-DB = "zedmatch.db"
+DB = os.path.join(DATA_DIR, "zedmatch.db")
+# online tracking
 ADMIN_EMAIL = "silavwecosta2@gmail.com"  # CHANGE TO YOUR EMAIL!
 
 def get_db():
@@ -157,7 +160,10 @@ def matches():
 <div class="header">MATCHES - PREMIUM</div><div class="nav"><a href="/">Discover</a><a href="/matches">Matches</a><a href="/profile">Me</a></div>
 <div style="max-width:500px;margin:auto">
 {% for p in matched %}
-<div style="display:flex;align-items:center;background:#1e1e1e;margin:10px;padding:10px;border-radius:10px">
+<div style="display:flex;align-items:center;background:#1e1e1e;margin:10px;padding:10px;border-radius:10px;position:relative">
+{% if p['last_seen'] %}
+<span style="position:absolute;top:5px;right:8px;font-size:11px;background:#0a0;padding:2px 6px;border-radius:10px">🟢</span>
+{% endif %}
 <img src="/uploads/{{p['photo']}}" style="width:60px;height:60px;border-radius:50%;object-fit:cover">
 <div style="margin-left:12px;flex:1"><b>{{p['name']}}, {{p['age']}}</b><br><small>{{p['looking_for']}}</small><br><small>{{p['city']}}, {{p['province']}}</small></div>
 <a href="/chat/{{p['id']}}" style="background:#FF0066;color:white;padding:8px 15px;border-radius:20px;text-decoration:none">Chat</a>
@@ -229,6 +235,36 @@ select{width:100%;padding:12px;background:#2a2a2a;color:white;border:none;border
 </div></body></html>
 """)
 
+
+def is_online(last_seen_str):
+    if not last_seen_str: return False
+    try:
+        from datetime import datetime, timedelta
+        # SQLite datetime('now') format: 2024-01-01 12:00:00
+        dt = datetime.strptime(last_seen_str, "%Y-%m-%d %H:%M:%S")
+        return (datetime.utcnow() - dt).total_seconds() < 300  # 5 mins
+    except:
+        return False
+
+def update_last_seen():
+    if "user_id" in session:
+        try:
+            db=get_db()
+            db.execute("ALTER TABLE users ADD COLUMN last_seen TIMESTAMP")
+            db.commit()
+        except:
+            pass
+        try:
+            db=get_db()
+            db.execute("UPDATE users SET last_seen=datetime('now') WHERE id=?", (session["user_id"],))
+            db.commit()
+        except:
+            pass
+
+@app.before_request
+def before_req():
+    update_last_seen()
+
 @app.route("/admin")
 def admin():
     user = current_user()
@@ -275,14 +311,23 @@ th{color:#FF0066;font-size:10px} td img{width:35px;height:35px;border-radius:50%
 </div>
 <div id="users" class="section active">
 <h3>Users ({{total_users}})</h3>
-<table><tr><th>Photo</th><th>Name / Email</th><th>Age / City</th><th>Category</th><th>Del</th></tr>
+<table><tr><th>Photo</th><th>Name / Email</th><th>Age / City</th><th>Category</th><th>Online</th><th>Del</th></tr>
 {% for u in recent %}
 <tr>
 <td><img src="/uploads/{{u['photo']}}" onerror="this.src='https://via.placeholder.com/50'"></td>
 <td><b>{{u['name']}}</b><br><small>{{u['email']}}</small></td>
 <td>{{u['age']}}<br><b>{{u['city']}}</b><br><small>{{u['province']}}</small></td>
 <td><small>{{u['looking_for']}}</small></td>
-<td><a href="/admin/delete/{{u['id']}}" class="btn del" onclick="return confirm('Delete {{u['name']}}?')">X</a></td>
+<td style="text-align:center">
+{% set ls = u['last_seen'] %}
+{% if ls %}
+  {% set online = true %}
+  <span style="font-size:18px">🟢</span><br><small style="color:green">Online</small>
+{% else %}
+  <span style="font-size:18px">⚪</span><br><small style="color:#888">Offline</small>
+{% endif %}
+<small><br>{{ ls or '' }}</small>
+</td><td><a href="/admin/delete/{{u['id']}}" class="btn del" onclick="return confirm('Delete {{u['name']}}?')">X</a></td>
 </tr>
 {% endfor %}
 </table>

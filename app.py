@@ -13,7 +13,7 @@ if DATABASE_URL:
     except: USE_POSTGRES=False
 
 app = Flask(__name__)
-app.secret_key = "zedmatch-v13-categories-photos"
+app.secret_key = "zedmatch-v13-fix"
 SQLITE_DB="/tmp/zedmatch.db"
 
 def get_conn():
@@ -22,20 +22,36 @@ def get_conn():
 
 def init_db():
     conn=get_conn(); cur=conn.cursor()
-    base="""CREATE TABLE IF NOT EXISTS users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password TEXT NOT NULL, age INTEGER, gender TEXT, location TEXT, bio TEXT, whatsapp TEXT, photo TEXT, category TEXT, last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP, is_premium INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""" if USE_POSTGRES else """CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password TEXT NOT NULL, age INTEGER, gender TEXT, location TEXT, bio TEXT, whatsapp TEXT, photo TEXT, category TEXT, last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP, is_premium INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"""
-    cur.execute(base)
-    for col in ["whatsapp TEXT","photo TEXT","category TEXT"]:
-        try: cur.execute(f"ALTER TABLE users ADD COLUMN {col}")
+    # Fix existing table - add missing columns if not exist
+    if USE_POSTGRES:
+        try: cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS whatsapp TEXT")
         except: pass
+        try: cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS photo TEXT")
+        except: pass
+        try: cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS category TEXT")
+        except: pass
+        try: cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS bio TEXT")
+        except: pass
+    else:
+        base="""CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password TEXT NOT NULL, age INTEGER, gender TEXT, location TEXT, bio TEXT, whatsapp TEXT, photo TEXT, category TEXT, last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP, is_premium INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"""
+        cur.execute(base)
+        for col in ["whatsapp TEXT","photo TEXT","category TEXT"]:
+            try: cur.execute(f"ALTER TABLE users ADD COLUMN {col}")
+            except: pass
     conn.commit()
     try: conn.close()
     except: pass
+
 init_db()
 
 @app.before_request
 def upd():
     if 'user_id' in session:
-        try: conn=get_conn(); cur=conn.cursor(); now=datetime.now().isoformat(); cur.execute("UPDATE users SET last_seen = %s WHERE id = %s" % ("%s","%s") if USE_POSTGRES else "UPDATE users SET last_seen = ? WHERE id = ?", (now, session['user_id']) if USE_POSTGRES else (now, session['user_id'])); conn.commit(); conn.close()
+        try:
+            conn=get_conn(); cur=conn.cursor(); now=datetime.now().isoformat()
+            if USE_POSTGRES: cur.execute("UPDATE users SET last_seen = %s WHERE id = %s", (now, session['user_id']))
+            else: cur.execute("UPDATE users SET last_seen = ? WHERE id = ?", (now, session['user_id']))
+            conn.commit(); conn.close()
         except: pass
 
 def is_online(s):
@@ -108,12 +124,9 @@ def home():
         cat_label = CATEGORIES.get(u.get('category'), u.get('category') or '')
         cat_html = f"<span class='cat'>{cat_label}</span><br>" if cat_label else ""
         photo = u.get('photo') or f"https://ui-avatars.com/api/?name={u['name']}&background=e91e63&color=fff"
-        # handle base64
-        if photo and len(photo) > 500: photo_display = photo
-        else: photo_display = photo
         wa = u.get('whatsapp','')
         wa_btn = f"<a class='btn btn-wa' href='https://wa.me/{wa}?text=Hi {u['name']}, I saw you on ZedMatch! ❤️' target='_blank'>💬 WhatsApp</a>" if wa else ""
-        html+=f"<div class='card' style='margin:10px 15px'><img src='{photo_display}'><div class='info'><b>{u['name']}</b> {prem} ({u.get('age')}) - {u.get('location')}<br>{cat_html}{s}<br><small>{u.get('bio') or ''}</small><br>{wa_btn}</div></div>"
+        html+=f"<div class='card' style='margin:10px 15px'><img src='{photo}'><div class='info'><b>{u['name']}</b> {prem} ({u.get('age')}) - {u.get('location')}<br>{cat_html}{s}<br><small>{u.get('bio') or ''}</small><br>{wa_btn}</div></div>"
     html+="<div style='padding:15px'><a class='btn' href='/register'>Join Now Free</a> <a class='btn' href='/online'>🟢 Online Now</a></div>"
     return render_template_string(BASE, content=html)
 
@@ -138,7 +151,6 @@ def register():
             name=request.form['name']; email=request.form['email']; pwd=generate_password_hash(request.form['password'])
             category=request.form.get('category','')
             whatsapp=request.form.get('whatsapp','')
-            # Photo handling - base64
             photo_url = request.form.get('photo_url','')
             photo_file = request.files.get('photo_file')
             final_photo = photo_url
@@ -154,7 +166,6 @@ def register():
                     (name,email,pwd,request.form['age'],request.form['location'],request.form['gender'],request.form['bio'],whatsapp,final_photo,category,datetime.now().isoformat()))
             return redirect("/login")
         except Exception as e: return render_template_string(BASE, content=f"<div style='padding:15px'><p style='color:red'>Error: {e}</p><a href='/register'>Try Again</a></div>")
-    # GET form like your screenshot
     form="""
     <div class="join-header">❤️ ZEDMATCH - JOIN ❤️</div>
     <form method=post enctype=multipart/form-data style="padding:0">
@@ -202,25 +213,12 @@ def logout(): session.clear(); return redirect("/")
 
 @app.route("/terms")
 def terms():
-    return render_template_string(BASE, content="""
-    <div style='padding:15px'><div class='card' style='display:block'><div class='info' style='line-height:1.6'>
-    <h1>ZedMatch - Terms & Conditions</h1><p><b>Last Updated: 29 Nov 2026</b></p>
-    <h2 style='color:#e91e63'>1. Acceptance</h2><p>By using ZedMatch (www.zedmatch.co.zm), you agree to these Terms. You must be 18 years or older.</p>
-    <h2 style='color:#e91e63'>2. Eligibility - 18+ Only</h2><p>ZedMatch is strictly for adults 18+. No minors allowed. We verify age on signup.</p>
-    <h2 style='color:#e91e63'>3. Our Services</h2><p>ZedMatch provides dating matchmaking for: Divorced, Single Parents, Widowed, HIV+ Supportive Dating, Interracial, Christian, and Casual Dating (Hook Up) for consenting adults.</p>
-    <h2 style='color:#e91e63'>4. User Conduct</h2><ul><li>No fake profiles, no scams</li><li>No nude photos in public profile (private chat allowed for consenting adults)</li><li>No harassment, no hate speech</li><li>Be respectful - especially in HIV+, Widowed, Single Parent categories</li><li>Hook Up category is for consenting adults only - no coercion</li></ul>
-    <h2 style='color:#e91e63'>5. Payments & Subscriptions</h2><ul><li>Payments via MTN Money, Airtel Money, Zamtel Kwacha via our gateway partners (cGrate/NexaPay/Flutterwave)</li><li>Fee: K20 Basic, K50 Premium</li><li>All fees in Zambian Kwacha (ZMW)</li><li>No refunds after 24 hours, but you can cancel anytime</li><li>Mobile Money has no auto-debit - you approve each payment manually</li></ul>
-    <h2 style='color:#e91e63'>6. Privacy</h2><p>Your profile is public to members. Private chats are private. We do NOT sell your data. We do NOT disclose your HIV status. You control what you share.</p>
-    <h2 style='color:#e91e63'>7. Safety Disclaimer</h2><p>ZedMatch is a platform to meet people. Meet in public places. Tell a friend. We verify profiles but cannot guarantee identity. Use common sense. ZedMatch is not responsible for offline meetings.</p>
-    <h2 style='color:#e91e63'>8. Termination</h2><p>We can ban you for: underage, scams, harassment, fake HIV status to deceive others.</p>
-    <h2 style='color:#e91e63'>9. Zambian Law</h2><p>Governed by laws of Zambia. Disputes resolved in Lusaka.</p>
-    <h2 style='color:#e91e63'>10. Contact</h2><p>Email: support@zedmatch.co.zm | WhatsApp: +260979593755</p>
-    </div></div></div>""")
+    return render_template_string(BASE, content="<div style='padding:15px'><div class='card' style='display:block'><div class='info' style='line-height:1.6'><h1>ZedMatch - Terms & Conditions</h1><p><b>Last Updated: 29 Nov 2026</b></p><h2 style='color:#e91e63'>1. Acceptance</h2><p>By using ZedMatch, you agree to these Terms. You must be 18+.</p><h2 style='color:#e91e63'>2. Eligibility - 18+ Only</h2><p>Strictly for adults 18+. No minors.</p><h2 style='color:#e91e63'>3. Our Services</h2><p>Divorced, Single Parents, Widowed, HIV+ Supportive, Interracial, Christian, and Hook Up for consenting adults.</p><h2 style='color:#e91e63'>4. User Conduct</h2><ul><li>No fake profiles, no scams</li><li>No nude photos in public profile</li><li>No harassment, no hate speech</li><li>Be respectful - especially HIV+, Widowed, Single Parent</li><li>Hook Up for consenting adults only - no coercion</li></ul><h2 style='color:#e91e63'>5. Payments</h2><ul><li>MTN Money, Airtel Money, Zamtel Kwacha via cGrate/NexaPay/Flutterwave</li><li>Fee: K20 Basic, K50 Premium - ZMW</li><li>No refunds after 24h, cancel anytime</li><li>No auto-debit - manual approval</li></ul><h2 style='color:#e91e63'>6. Privacy</h2><p>Profile public to members. We do NOT sell data. We do NOT disclose HIV status.</p><h2 style='color:#e91e63'>7. Safety</h2><p>Meet in public places. Tell a friend. We verify but cannot guarantee identity.</p><h2 style='color:#e91e63'>8. Termination</h2><p>Ban for: underage, scams, harassment, fake HIV status.</p><h2 style='color:#e91e63'>9. Zambian Law</h2><p>Governed by laws of Zambia. Disputes in Lusaka.</p><h2 style='color:#e91e63'>10. Contact</h2><p>Email: support@zedmatch.co.zm | WhatsApp: +260979593755</p></div></div></div>")
 
 @app.route("/contact")
 def contact(): return render_template_string(BASE, content="<div style='padding:15px'><h3>Contact Us</h3><div class=card><div class=info><p>WhatsApp: 0979593755</p><p>Email: support@zedmatch.co.zm</p><a class='btn btn-wa' href='https://wa.me/260979593755'>💬 Chat</a></div></div></div>")
 @app.route("/payment")
-def payment(): return render_template_string(BASE, content="<div style='padding:15px'><h3>Premium K50/month ⭐</h3><div class=card><div class=info><p>K20 Basic / K50 Premium - ZMW</p><p>MTN Money: *303# -> 0979593755</p><p>Airtel: *778# -> 0979593755</p><p>No auto-debit - Manual approval</p><a class='btn btn-wa' href='https://wa.me/260979593755?text=Hi, I paid Premium'>Send Proof</a></div></div></div>")
+def payment(): return render_template_string(BASE, content="<div style='padding:15px'><h3>Premium K50/month ⭐</h3><div class=card><div class=info><p>K20 Basic / K50 Premium - ZMW</p><p>MTN: *303# -> 0979593755</p><p>Airtel: *778# -> 0979593755</p><p>No auto-debit - Manual</p><a class='btn btn-wa' href='https://wa.me/260979593755?text=Hi, I paid Premium'>Send Proof</a></div></div></div>")
 @app.route("/admin", methods=["GET","POST"])
 def admin_login():
     if request.method=="POST" and request.form['password']=="zedmatch2026": session['is_admin']=True; return redirect("/admin/dashboard")
